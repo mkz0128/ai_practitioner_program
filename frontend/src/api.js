@@ -10,6 +10,44 @@ export function anonymousId() {
   return value;
 }
 
+async function readJson(response) {
+  if (response.ok) return response.json();
+  let message = `HTTP ${response.status}`;
+  try {
+    const payload = await response.json();
+    message = payload?.detail?.message || payload?.detail || payload?.error?.message || message;
+  } catch {
+    // Keep the HTTP status when the server does not return JSON.
+  }
+  throw new Error(typeof message === "string" ? message : JSON.stringify(message));
+}
+
+export async function fetchHome({ signal } = {}) {
+  const response = await fetch("/api/home", {
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  return readJson(response);
+}
+
+export async function fetchLot(lotId, { signal } = {}) {
+  const response = await fetch(`/api/lots/${encodeURIComponent(lotId)}`, {
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  return readJson(response);
+}
+
+export async function fetchLots({ category, sort = "recent", limit = 12, offset = 0, signal } = {}) {
+  const params = new URLSearchParams({ sort, limit: String(limit), offset: String(offset) });
+  if (category) params.set("category", category);
+  const response = await fetch(`/api/lots?${params}`, {
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  return readJson(response);
+}
+
 export async function readSse(response, onTrace) {
   if (!response.body) throw new Error("服務沒有回傳串流內容");
   const reader = response.body.getReader();

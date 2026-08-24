@@ -32,6 +32,7 @@ class QueryIntent:
     chart_x: str | None = None
     category: str | None = None
     year_grouped: bool = False
+    rank: int | None = None
 
 
 def find_category(message: str) -> str | None:
@@ -46,9 +47,25 @@ def find_year(message: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def find_rank(message: str) -> int | None:
+    match = re.search(r"第\s*(\d+)\s*名", message)
+    if match:
+        rank = int(match.group(1))
+        return rank if rank > 0 else None
+    if "第一名" in message:
+        return 1
+    if "第二名" in message:
+        return 2
+    if "第三名" in message:
+        return 3
+    return None
+
+
 def classify(message: str) -> QueryIntent:
     lowered = message.lower()
     category = find_category(message)
+    rank = find_rank(message)
+    image_request = any(token in lowered for token in ("圖片", "照片", "圖像", "看圖", "附圖"))
     year_grouped = any(token in lowered for token in ("每年", "年度", "年趨勢", "按年", "逐年"))
     if any(token in lowered for token in ("成交率", "成交比例", "成交百分比")):
         if year_grouped:
@@ -68,12 +85,13 @@ def classify(message: str) -> QueryIntent:
         return QueryIntent("estimate", "估價與成交價比較", "bar", "average_sold_price", "category", category)
     if any(token in lowered for token in ("多少筆", "幾筆", "筆數", "資料量", "幾件")):
         return QueryIntent("counts", "各類別拍品筆數", "bar", "row_count", "category", category)
-    if category and any(token in lowered for token in ("明細", "列出", "拍品", "作品", "圖片")):
-        return QueryIntent("lot_detail", f"{category}代表性拍品", None, None, None, category)
+    if image_request or (category and any(token in lowered for token in ("明細", "列出", "拍品", "作品"))):
+        title = f"{category}代表性拍品" if category else "成交價排名拍品"
+        return QueryIntent("lot_detail", title, None, None, None, category, False, rank)
     return QueryIntent("catalog", "資料集摘要")
 
 
-def build_sql(intent: QueryIntent, message: str) -> str:
+def build_sql(intent: QueryIntent, message: str, max_rows: int | None = None) -> str:
     """Build only known, static query shapes; user text never enters SQL directly."""
     year = find_year(message)
     category_filter = f" AND category = '{intent.category}'" if intent.category else ""
@@ -171,14 +189,21 @@ def build_sql(intent: QueryIntent, message: str) -> str:
             ORDER BY category
         """
     if intent.key == "lot_detail":
+        detail_limit = min(20, max_rows) if max_rows else 20
+        rank_clause = (
+            f"LIMIT 1 OFFSET {intent.rank - 1}"
+            if intent.rank
+            else f"LIMIT {detail_limit}"
+        )
         return f"""
             SELECT lot_id, category, subcategory, title_zh, era_or_artist, auction_house,
                    auction_event, auction_date, auction_location, lot_number, size_text,
                    estimate_low, estimate_high, sold_price, currency, sale_status, image_url
             FROM auction_lots
-            WHERE category = '{intent.category}'{year_filter}
-            ORDER BY auction_date DESC, lot_number
-            LIMIT 20
+            WHERE 1=1{category_filter}{year_filter}
+              AND sale_status = '成交'
+            ORDER BY sold_price DESC NULLS LAST, auction_date DESC, lot_number
+            {rank_clause}
         """
     if year:
         return f"""

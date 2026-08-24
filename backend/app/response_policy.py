@@ -3,61 +3,73 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .plans import PlanPolicy
-from .schemas import ChatRequest, ChartSpec, ContentBlock, ImageSpec, TableResult
+from .schemas import (
+    AgentPresentationDecision,
+    ChartSpec,
+    ContentBlock,
+    ImageSpec,
+    KpiSpec,
+    ResponseOptions,
+    TableResult,
+)
 
 
 @dataclass(frozen=True)
 class PresentationPolicy:
-    """Decides which stable blocks are useful; the model cannot invent renderers."""
+    """Validated renderer policy derived from the Agent's semantic decision."""
 
+    include_text: bool
     include_table: bool
     include_chart: bool
     include_images: bool
+    include_kpi: bool
+    max_items: int
     max_images: int
 
 
-def choose_presentation(request: ChatRequest, plan: PlanPolicy | None = None) -> PresentationPolicy:
-    message = request.message.lower()
-    options = request.response_options
-    image_request = any(token in message for token in ("圖片", "照片", "圖像", "看圖", "附圖"))
-    chart_request = any(token in message for token in ("圖表", "趨勢", "折線", "長條圖", "視覺化"))
-    comparison_request = any(token in message for token in ("比較", "排名", "前三", "前 3", "最高", "最低", "最貴", "第一名", "第二名"))
-    list_request = any(token in message for token in ("列出", "明細", "清單", "表格", "幾筆", "多少件"))
+def policy_from_agent(
+    decision: AgentPresentationDecision,
+    plan: PlanPolicy,
+    options: ResponseOptions,
+) -> PresentationPolicy:
+    """Apply server entitlements and explicit API overrides to an Agent plan.
 
-    include_images = options.include_images if options.include_images is not None else image_request
-    include_chart = options.include_charts if options.include_charts is not None else (chart_request and not image_request)
-    if plan is not None:
-        include_images = include_images and plan.allow_images
-        include_chart = include_chart and plan.allow_charts
-    if image_request and not chart_request:
-        include_chart = False
+    No natural-language parsing happens here. The model owns semantic routing;
+    this layer only validates product capabilities and account limits.
+    """
 
+    formats = set(decision.formats)
     if options.include_tables is not None:
-        include_table = options.include_tables
-    elif image_request and not list_request:
-        # A follow-up such as「我想看第一名的照片」is an image request.  The
-        # image block already carries the lot identity; do not duplicate the
-        # same row as a table merely because the sentence contains「第一名」.
-        include_table = False
-    elif chart_request and not list_request:
-        # A trend/chart request is best represented by one visual block. The
-        # chart carries the values; add a table only when the user explicitly
-        # asks to list rows/details or overrides include_tables.
-        include_table = False
-    else:
-        include_table = True
+        _set_format(formats, "table", options.include_tables)
+    if options.include_charts is not None:
+        _set_format(formats, "chart", options.include_charts)
+    if options.include_images is not None:
+        _set_format(formats, "image", options.include_images)
 
-    # If a guest asks for a trend, preserve useful data by falling back to a
-    # bounded table when chart access is not included in that plan.
-    if chart_request and not include_chart and not image_request and not list_request:
-        include_table = True
+    if "chart" in formats and not plan.allow_charts:
+        formats.remove("chart")
+        formats.add("table")
+    if "image" in formats and not plan.allow_images:
+        formats.remove("image")
+        formats.add("table")
 
+    max_items = min(decision.item_count, plan.max_rows)
     return PresentationPolicy(
-        include_table=include_table,
-        include_chart=include_chart,
-        include_images=include_images,
-        max_images=plan.max_images if plan is not None else 20,
+        include_text="text" in formats,
+        include_table="table" in formats,
+        include_chart="chart" in formats,
+        include_images="image" in formats,
+        include_kpi="kpi" in formats,
+        max_items=max_items,
+        max_images=min(max_items, plan.max_images),
     )
+
+
+def _set_format(formats: set[str], name: str, enabled: bool) -> None:
+    if enabled:
+        formats.add(name)
+    else:
+        formats.discard(name)
 
 
 def build_blocks(
@@ -65,28 +77,15 @@ def build_blocks(
     charts: list[ChartSpec],
     images: list[ImageSpec],
     policy: PresentationPolicy,
+    kpis: list[KpiSpec] | None = None,
 ) -> list[ContentBlock]:
     blocks: list[ContentBlock] = []
     if policy.include_table:
         for table in tables:
-            blocks.append(
-                ContentBlock(
-                    id=table.id,
-                    type="table",
-                    title=table.title,
-                    data=table.model_dump(),
-                )
-            )
+            blocks.append(ContentBlock(id=table.id, type="table", title=table.title, data=table.model_dump()))
     if policy.include_chart:
         for chart in charts:
-            blocks.append(
-                ContentBlock(
-                    id=chart.id,
-                    type="chart",
-                    title=chart.title,
-                    data=chart.model_dump(),
-                )
-            )
+            blocks.append(ContentBlock(id=chart.id, type="chart", title=chart.title, data=chart.model_dump()))
     if policy.include_images and images:
         blocks.append(
             ContentBlock(
@@ -96,4 +95,7 @@ def build_blocks(
                 data={"items": [image.model_dump() for image in images]},
             )
         )
+    if policy.include_kpi and kpis:
+        for kpi in kpis:
+            blocks.append(ContentBlock(id=kpi.id, type="kpi", title=kpi.title, data=kpi.model_dump()))
     return blocks

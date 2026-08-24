@@ -41,6 +41,17 @@ PLAN_POLICIES: dict[str, PlanPolicy] = {
         allow_cross_table=True,
         history_messages=20,
     ),
+    "developer": PlanPolicy(
+        plan_id="developer",
+        label="本機開發者",
+        daily_questions=None,
+        max_rows=500,
+        allow_charts=True,
+        allow_images=True,
+        max_images=20,
+        allow_cross_table=True,
+        history_messages=50,
+    ),
 }
 
 

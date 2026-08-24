@@ -1,14 +1,7 @@
-function formatValue(value) {
-  return typeof value === "number"
-    ? new Intl.NumberFormat("zh-TW").format(value)
-    : (value ?? "—");
-}
+import { Link, useLocation } from "react-router-dom";
+import { formatChartValue, formatTableValue, formatValue } from "../utils/formatValues";
 
-function formatChartValue(value, format) {
-  return format === "0.00%" ? `${value.toFixed(2)}%` : formatValue(value);
-}
-
-function Table({ table }) {
+function Table({ table, returnState }) {
   if (!table?.columns?.length) return null;
   const rows = (table.rows || []).slice(0, 20);
   return (
@@ -30,7 +23,15 @@ function Table({ table }) {
               {rows.map((row, index) => (
                 <tr key={index}>
                   {table.columns.map((column) => (
-                    <td key={column.key}>{formatValue(row[column.key])}</td>
+                    <td key={column.key}>
+                      {row.detail_url && ["title_zh", "title", "拍品"].includes(column.key) ? (
+                        <Link to={String(row.detail_url).replace(/^\/ui/, "")} state={returnState}>
+                          {formatValue(row[column.key])}
+                        </Link>
+                      ) : column.key === "detail_url" && row[column.key] ? (
+                        <Link to={String(row[column.key]).replace(/^\/ui/, "")} state={returnState}>查看詳細</Link>
+                      ) : formatTableValue(row[column.key], column)}
+                    </td>
                   ))}
                 </tr>
               ))}
@@ -129,7 +130,7 @@ function Chart({ chart, table }) {
   );
 }
 
-function Images({ items }) {
+function Images({ items, returnState }) {
   if (!items?.length) return null;
   return (
     <details className="attachment" open>
@@ -138,7 +139,13 @@ function Images({ items }) {
         <div className="images">
           {items.map((image, index) => (
             <figure key={`${image.url}-${index}`}>
-              <img src={image.url} alt={image.caption} loading="lazy" />
+              {image.lot_id ? (
+                <Link to={`/lots/${encodeURIComponent(image.lot_id)}`} state={returnState}>
+                  <img src={image.url} alt={image.caption} loading="lazy" />
+                </Link>
+              ) : (
+                <img src={image.url} alt={image.caption} loading="lazy" />
+              )}
               <figcaption>{image.caption}</figcaption>
             </figure>
           ))}
@@ -196,6 +203,11 @@ export function DebugPanel({ debug }) {
 }
 
 export default function ResponseBlocks({ response }) {
+  const location = useLocation();
+  const returnState = {
+    returnTo: `${location.pathname}${location.search}`,
+    returnLabel: "返回研究對話",
+  };
   const tables = new Map(
     (response.blocks || [])
       .filter((block) => block.type === "table")
@@ -205,7 +217,7 @@ export default function ResponseBlocks({ response }) {
     <>
       {(response.blocks || []).map((block, index) => {
         if (block.type === "table")
-          return <Table key={block.id || index} table={block.data} />;
+          return <Table key={block.id || index} table={block.data} returnState={returnState} />;
         if (block.type === "chart")
           return (
             <Chart
@@ -215,12 +227,15 @@ export default function ResponseBlocks({ response }) {
             />
           );
         if (block.type === "image")
-          return <Images key={block.id || index} items={block.data?.items} />;
+          return <Images key={block.id || index} items={block.data?.items} returnState={returnState} />;
         if (block.type === "kpi")
           return (
             <div className="kpi" key={block.id || index}>
               <strong>{block.title}</strong>
-              <span>{block.data?.value ?? "—"}</span>
+              <span>
+                {formatValue(block.data?.value)}
+                {block.data?.unit ? <small>{block.data.unit}</small> : null}
+              </span>
             </div>
           );
         return null;

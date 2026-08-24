@@ -233,11 +233,12 @@ def balanced_years_and_statuses(rng: random.Random) -> tuple[list[int], list[str
 DYNASTY_PATTERN = (
     r"(?:民國|南朝梁|南朝|北宋|南宋|東晉|西晉|五代|清|明|元|宋|唐|隋|遼|金)"
 )
-AUTHOR_MARKERS = (
-    r"(?:行草書|行楷書|行書|草書|楷書|隸書|篆書|寫經|手札|雜書|"
-    r"四景|倣古|仿古|"
-    r"畫|書|致|詩翰|詩|山水|花卉|墨竹|人物|真蹟|翰|札|函|聯)"
+AUTHOR_MARKER_TERMS = (
+    "行草書", "行楷書", "行書", "草書", "楷書", "隸書", "篆書", "寫經", "手札", "雜書",
+    "四景", "倣古", "仿古", "畫", "書", "致", "詩翰", "詩", "山水", "花卉", "墨竹",
+    "人物", "真蹟", "翰", "札", "函", "聯",
 )
+AUTHOR_MARKERS = r"(?:" + "|".join(re.escape(term) for term in AUTHOR_MARKER_TERMS) + r")"
 AUTHOR_PATTERN = re.compile(
     DYNASTY_PATTERN + r"(?P<name>[\u4e00-\u9fff]{2,4}?)(?=" + AUTHOR_MARKERS + r")"
 )

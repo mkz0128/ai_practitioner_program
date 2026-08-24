@@ -4,6 +4,7 @@ import { asset } from "../utils/assets.js";
 
 function getActiveStep(pathname) {
   if (pathname === "/research") return 1;
+  if (pathname === "/browse") return 2;
   if (pathname.startsWith("/lots/")) return 3;
   if (pathname === "/subscribe") return 4;
   return 0;

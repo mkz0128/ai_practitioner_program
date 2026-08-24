@@ -6,6 +6,8 @@ from pathlib import Path
 import duckdb
 
 from generate_auction_lots import (
+    AUCTION_HOUSES,
+    AUTHOR_MARKER_TERMS,
     CATEGORIES,
     CURRENCY,
     DB_PATH,
@@ -160,6 +162,24 @@ def write_data_dictionary() -> None:
 
 
 def write_generation_rules() -> None:
+    connection = duckdb.connect(str(DB_PATH), read_only=True)
+    attribution_rows = connection.execute(
+        """
+        SELECT attribution_status, COUNT(*) AS row_count,
+               ROUND(COUNT(*) * 100.0 / (SELECT COUNT(*) FROM auction_lots), 2) AS percentage
+        FROM auction_lots
+        GROUP BY attribution_status
+        ORDER BY row_count DESC
+        """
+    ).fetchall()
+    price_ranges = connection.execute(
+        """
+        SELECT MIN(estimate_low), MAX(estimate_low), MIN(estimate_high), MAX(estimate_high),
+               MIN(sold_price), MAX(sold_price)
+        FROM auction_lots
+        """
+    ).fetchone()
+    connection.close()
     lines = [
         "# 資料集與解析規則",
         "",
@@ -174,8 +194,10 @@ def write_generation_rules() -> None:
         f"- 年度：`{min(YEARS)}–{max(YEARS)}`，每年 `{ROWS_PER_YEAR:,}` 筆。",
         f"- 類別：每類 `{ROWS_PER_CATEGORY:,}` 筆，共 `{ROWS_PER_CATEGORY * len(CATEGORIES):,}` 筆。",
         "- 拍賣日期只安排在星期六或星期日。",
-        "- 成交狀態固定比例：成交 80%、流拍 17%、撤拍 3%。",
+        "- 全資料集成交狀態固定筆數：成交 12,000（80%）、流拍 2,550（17%）、撤拍 450（3%）；年度與類別內比例會因洗牌略有差異。",
         f"- 幣別固定為 `{CURRENCY}`；流拍與撤拍的 `sold_price` 為 NULL。",
+        "- 每類只從同時具有 identifier、中文品名、大小圖網址與來源頁網址的故宮物件中，以固定種子抽樣 3,000 件。",
+        "- 入選的 15,000 個故宮 identifier 全部唯一；同一來源物件不會重複成為兩筆拍品。",
         "",
         "## 2. 唯一值與跨表關聯",
         "",
@@ -202,21 +224,49 @@ def write_generation_rules() -> None:
             "- 書籍展示欄仍保留 `era_or_artist`（年代／作者），不改變年鑑表面格式。",
             "- 只有 `繪畫` 與 `法書` 會從中文品名解析作者；其餘類別不猜作者。",
             "- 先移除空白，再尋找『年代／朝代 + 2–4 個中文字姓名 + 創作標記』的高可信度型態。",
-            "- 創作標記包括畫、繪、書、詩、題、臨、寫、作、製等；泛稱、器物詞與以畫／書／詩／法／山水／花卉結尾的候選會排除。",
+            "- 目前實際創作標記為：" + "、".join(f"`{term}`" for term in AUTHOR_MARKER_TERMS) + "。",
+            "- 泛稱與以畫／書／詩／法／山水／花卉結尾的候選會排除；規則未命中時不猜作者。",
             "- `已解析作者`：成功取得高可信度作者，`artist_name` 有值。",
             "- `僅有年代`：沒有可靠作者，但故宮年代欄有可用值，`era_name` 有值。",
             "- `資料不詳`：作者與可用年代皆沒有，兩欄為 NULL。",
             "- `需要確認`：年代包含『待訂』，不強行歸入確定年代。",
             "- 不使用純 random 作者，避免產生與故宮品名矛盾的歸屬。",
             "",
+            "目前 15,000 筆資料的實際解析結果：",
+            "",
+            "| attribution_status | 筆數 | 比例 |",
+            "|---|---:|---:|",
+            *[f"| {status} | {count:,} | {percentage:.2f}% |" for status, count, percentage in attribution_rows],
+            "",
             "## 5. 價格與場次模擬",
             "",
-            "- 每個大分類使用不同價格中位數與離散程度，以對數常態分布產生估價，並限制在合理的大範圍內。",
-            "- 最高估價一定大於最低估價；成交品可能低於估價、落在估價內或高於最高估價。",
+            "最低估價以各類別參數的對數常態分布產生；價格依金額級距四捨五入。參數如下：",
+            "",
+            "| 類別 | 對數常態中位數（RMB） | sigma |",
+            "|---|---:|---:|",
+            *[f"| {spec.category_zh} | {spec.median_rmb:,} | {spec.sigma:.2f} |" for spec in CATEGORIES],
+            "",
+            "- 最低估價與成交價先限制在 RMB 10,000–500,000,000；最高估價以最低估價的 1.18–1.75 倍產生，並確保嚴格大於最低估價。",
+            "- 成交品約 12% 低於最低估價、65% 落在估價區間、20% 為最高估價的 1.01–2.5 倍、3% 為最高估價的 2.5–8 倍，最後仍套用價格上限與四捨五入。",
+            (
+                "- 目前固定種子產生的實際範圍：最低估價 RMB "
+                f"{price_ranges[0]:,}–{price_ranges[1]:,}；最高估價 RMB "
+                f"{price_ranges[2]:,}–{price_ranges[3]:,}；成交價 RMB "
+                f"{price_ranges[4]:,}–{price_ranges[5]:,}。"
+            ),
             "- 每年、每分類、每拍賣公司建立春季與秋季各一場，共 900 場。",
+            "- 春拍日期只取 3–6 月週末，秋拍日期只取 9–12 月週末；每筆拍品再分配到同年度與同類別的其中一場。",
+            "- 實際使用 15 家拍賣公司：" + "、".join(name for _code, name, _city, _country in AUCTION_HOUSES) + "。",
             "- `auction_events.data_status` 固定為『模擬』。",
             "",
-            "## 6. 代理回答注意事項",
+            "## 6. 匯率與名稱對應",
+            "",
+            "- `exchange_rates` 使用香港金融管理局資料，涵蓋 2020-01-01 至 2025-12-31 每一日。",
+            "- 幣別為 USD、HKD、GBP、EUR、JPY、TWD；以來源外幣兌港幣值除以人民幣兌港幣值，得到一單位外幣可換得的 RMB。",
+            "- 週末或無發布資料日期會沿用最近可得來源日，並以 `source_date` 與 `is_carried_forward` 明確標記。",
+            "- `name_aliases` 只處理拍賣公司名稱，將中英文或不同括號／簡稱寫法對應至 15 家標準公司。",
+            "",
+            "## 7. 代理回答注意事項",
             "",
             "- 查詢拍品時以 `event_id + lot_number` 或 `lot_id` 定位，不以 `lot_number` 單獨定位。",
             "- 作者分析優先使用 `artist_name`，年代分析使用 `era_name`；不要把 `era_or_artist` 直接當作者。",

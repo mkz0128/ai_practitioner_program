@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { sendChat } from "../api.js";
 import ResponseBlocks from "../components/ResponseBlocks.jsx";
+import { useResearchSession } from "../context/ResearchSession.jsx";
 
 const suggestions = [
   "比較五個類別的成交率，告訴我最高的是哪一類？",
@@ -22,6 +23,23 @@ function InlineAnswer({ value }) {
   });
 }
 
+function TraceSteps({ traces = [] }) {
+  if (!traces.length) return null;
+  return (
+    <div className="research-live-trace" aria-live="polite">
+      {traces.map((step, index) => (
+        <div className={`research-live-step ${step.status || "done"}`} key={index}>
+          <span>{step.status === "blocked" ? "!" : "✓"}</span>
+          <div>
+            <strong>{step.label}</strong>
+            {step.detail && <small>{step.detail}</small>}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function Message({ message }) {
   if (message.role === "user") {
     return (
@@ -29,6 +47,20 @@ function Message({ message }) {
         <div className="research-avatar">你</div>
         <div className="research-message-body">
           <div className="research-bubble">{message.text}</div>
+        </div>
+      </article>
+    );
+  }
+
+  if (message.stopped) {
+    return (
+      <article className="research-message assistant-message">
+        <div className="research-avatar">鑑</div>
+        <div className="research-message-body">
+          <div className="research-bubble research-stopped">
+            <strong>已由使用者停止</strong>
+            <TraceSteps traces={message.traces} />
+          </div>
         </div>
       </article>
     );
@@ -43,19 +75,7 @@ function Message({ message }) {
             <div className="research-typing" aria-label="Agent 分析中">
               <i /><i /><i />
             </div>
-            {!!message.traces.length && (
-              <div className="research-live-trace" aria-live="polite">
-                {message.traces.map((step, index) => (
-                  <div className={`research-live-step ${step.status || "done"}`} key={index}>
-                    <span>{step.status === "blocked" ? "!" : "✓"}</span>
-                    <div>
-                      <strong>{step.label}</strong>
-                      {step.detail && <small>{step.detail}</small>}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
+            <TraceSteps traces={message.traces} />
           </div>
         </div>
       </article>
@@ -71,6 +91,7 @@ function Message({ message }) {
           <div className="research-bubble research-error">
             {response.error.message}
             {response.error.code && <small>{response.error.code}</small>}
+            {response.debug && <TraceSteps traces={message.traces} />}
           </div>
         </div>
       </article>
@@ -82,7 +103,7 @@ function Message({ message }) {
       <div className="research-avatar">鑑</div>
       <div className="research-message-body">
         <div className="research-bubble">
-          <div className="research-answer"><InlineAnswer value={response.answer} /></div>
+          {response.answer && <div className="research-answer"><InlineAnswer value={response.answer} /></div>}
           <ResponseBlocks response={response} />
           {response.disclosure && <p className="research-disclosure">{response.disclosure}</p>}
         </div>
@@ -97,8 +118,13 @@ function Message({ message }) {
 export default function ResearchPage() {
   const location = useLocation();
   const navigate = useNavigate();
-  const [messages, setMessages] = useState([]);
-  const [conversationId, setConversationId] = useState(null);
+  const {
+    messages,
+    setMessages,
+    conversationId,
+    setConversationId,
+    resetSession,
+  } = useResearchSession();
   const [question, setQuestion] = useState("");
   const [busy, setBusy] = useState(false);
   const [debugMode, setDebugMode] = useState(false);
@@ -106,11 +132,14 @@ export default function ResearchPage() {
   const textareaRef = useRef(null);
   const abortRef = useRef(null);
   const cleanupTimerRef = useRef(null);
+  const resettingRef = useRef(false);
   const initialQuestionRef = useRef(location.state?.initialQuestion || "");
 
   const ask = useCallback(async (rawText) => {
     const text = String(rawText ?? question).trim();
     if (!text || busy) return;
+    // A reset performed while idle must not suppress a later user-initiated stop.
+    resettingRef.current = false;
     const loadingId = globalThis.crypto?.randomUUID?.() || `loading-${Date.now()}`;
     const controller = new AbortController();
     abortRef.current = controller;
@@ -133,18 +162,31 @@ export default function ResearchPage() {
       });
       setConversationId(response.conversation_id || conversationId);
       setMessages((current) => current.map((item) =>
-        item.id === loadingId ? { id: loadingId, role: "assistant", response } : item,
+        item.id === loadingId
+          ? { id: loadingId, role: "assistant", response, traces: item.traces || [] }
+          : item,
       ));
     } catch (error) {
-      if (error.name === "AbortError") return;
+      if (error.name === "AbortError") {
+        if (!resettingRef.current) {
+          setMessages((current) => current.map((item) =>
+            item.id === loadingId
+              ? { id: loadingId, role: "assistant", stopped: true, traces: item.traces || [] }
+              : item,
+          ));
+        }
+        return;
+      }
       setMessages((current) => current.map((item) => item.id === loadingId ? {
         id: loadingId,
         role: "assistant",
+        traces: item.traces || [],
         response: { error: { code: "NETWORK_ERROR", message: `無法連線到 Agent：${error.message}` } },
       } : item));
     } finally {
       if (abortRef.current === controller) abortRef.current = null;
       setBusy(false);
+      resettingRef.current = false;
       textareaRef.current?.focus();
     }
   }, [busy, conversationId, debugMode, question]);
@@ -178,12 +220,19 @@ export default function ResearchPage() {
   }, []);
 
   const resetChat = () => {
-    abortRef.current?.abort();
-    setMessages([]);
-    setConversationId(null);
+    const activeController = abortRef.current;
+    resettingRef.current = Boolean(activeController);
+    activeController?.abort();
+    resetSession();
     setQuestion("");
     setBusy(false);
+    if (!activeController) resettingRef.current = false;
     textareaRef.current?.focus();
+  };
+
+  const stopChat = () => {
+    if (!busy) return;
+    abortRef.current?.abort();
   };
 
   return (
@@ -218,7 +267,7 @@ export default function ResearchPage() {
         )}
       </section>
 
-      <div className="research-status" role="status">{busy ? "Agent 正在理解問題並查詢資料…" : ""}</div>
+      <div className="research-status" role="status">{busy ? "Agent 正在理解問題並查詢資料…最長 30 秒" : ""}</div>
       <form className="research-composer" onSubmit={(event) => { event.preventDefault(); ask(); }}>
         <textarea
           ref={textareaRef}
@@ -235,7 +284,11 @@ export default function ResearchPage() {
           placeholder="輸入問題…（Enter 送出，Shift + Enter 換行）"
           aria-label="輸入研究問題"
         />
-        <button className="gold-button" type="submit" disabled={busy || !question.trim()}>送出 ↑</button>
+        {busy ? (
+          <button className="stop-button" type="button" onClick={stopChat}>停止 ■</button>
+        ) : (
+          <button className="gold-button" type="submit" disabled={!question.trim()}>送出 ↑</button>
+        )}
       </form>
       <p className="research-note">回答使用專案資料庫；拍賣公司、價格與成交狀態為模擬資料。</p>
     </main>

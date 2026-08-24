@@ -4,7 +4,7 @@ import json
 import os
 from uuid import uuid4
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -15,8 +15,9 @@ from .agent import ChatOrchestrator
 from .auth import resolve_user
 from .config import load_settings
 from .data_access import Catalog, ReadOnlyDuckDB
+from .market_api import home_response, lot_detail_response, lot_list_response
 from .plans import get_plan_policy, public_plan_summary
-from .schemas import ChatRequest, ChatResponse
+from .schemas import ChatRequest, ChatResponse, HomeResponse, LotDetailResponse, LotListResponse
 from .skills import SKILL_REGISTRY
 from .state import ConversationStore
 
@@ -70,7 +71,7 @@ class ModelSwitchRequest(BaseModel):
 
 def _allowed_models() -> list[str]:
     configured = [item.strip() for item in os.getenv("AUCTION_ALLOWED_MODELS", "").split(",") if item.strip()]
-    candidates = configured or [settings.openai_model, "gpt-5.5", "gpt-5.5-mini", "luna"]
+    candidates = configured or [settings.openai_model]
     return list(dict.fromkeys(candidates))
 
 
@@ -111,6 +112,35 @@ def catalog_endpoint() -> dict:
 @app.get("/api/skills")
 def skills_endpoint() -> dict:
     return {"skills": [skill.as_dict() for skill in SKILL_REGISTRY]}
+
+
+@app.get("/api/home", response_model=HomeResponse)
+def home_endpoint() -> HomeResponse:
+    """Return deterministic, read-only sections for the public home page."""
+    return home_response(database)
+
+
+@app.get("/api/lots", response_model=LotListResponse)
+def lot_list_endpoint(
+    category: str | None = None,
+    sort: str = "recent",
+    limit: int = Query(default=12, ge=1, le=50),
+    offset: int = Query(default=0, ge=0, le=20_000),
+) -> LotListResponse:
+    """Browse sold lots using stable server-side filters and sorting."""
+    return lot_list_response(
+        database,
+        category=category,
+        sort=sort,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@app.get("/api/lots/{lot_id}", response_model=LotDetailResponse)
+def lot_detail_endpoint(lot_id: str) -> LotDetailResponse:
+    """Return one auction lot by its stable public lot_id."""
+    return lot_detail_response(database, lot_id)
 
 
 @app.get("/api/me")
